@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# flip-to-windows: hibernate Linux, then boot Windows once.
+# When you restart Windows, your firmware boots Linux again and it resumes
+# exactly where you left off.
+#
+# Usage: flip-to-windows [--dry-run]
+# Must run as root (the installer adds a sudoers rule for it).
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+DROPIN_DIR=/run/systemd/sleep.conf.d
+DROPIN=$DROPIN_DIR/90-flip-to-windows.conf
+# FAT partitions Linux may have mounted (EFI system partition / XBOOTLDR).
+# They are unmounted before hibernating so they aren't left marked "dirty"
+# (Windows would offer a disk check) and Windows never sees a half-open FS.
+FAT_MOUNTS="/boot/efi /efi /boot"
+SETTLE_SECONDS=60
+
+say() { echo "$*"; logger -t flip-to-windows -- "$*"; }
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "flip-to-windows must run as root: sudo flip-to-windows" >&2
+  exit 1
+fi
+
+# If the kernel was updated since boot, resuming would fail. Refuse.
+if [ ! -d "/usr/lib/modules/$(uname -r)" ]; then
+  say "Kernel was updated since boot. Reboot normally first, then flip."
+  exit 1
+fi
+
+# Find the Windows boot entry number (for example 0000)
+WIN=$(efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)[* ] Windows Boot Manager.*/\1/p' | head -n1)
+if [ -z "$WIN" ]; then
+  say "Could not find the Windows Boot Manager entry."
+  exit 1
+fi
+
+# Practice mode: show what would happen, change nothing
+if [ "${1:-}" = "--dry-run" ]; then
+  say "Dry run: would set BootNext=$WIN, then hibernate. Nothing was changed."
+  exit 0
+fi
+
+# Only one flip at a time (pressing the shortcut twice does nothing extra)
+exec 9>/run/flip-to-windows.lock
+flock -n 9 || { say "A flip is already in progress."; exit 0; }
+
+# Unmount FAT partitions so they aren't left marked "dirty" while hibernated.
+UNMOUNTED=""
+for m in $FAT_MOUNTS; do
+  if [ "$(findmnt -no FSTYPE --mountpoint "$m" 2>/dev/null)" = "vfat" ]; then
+    if umount "$m"; then
+      UNMOUNTED="$m $UNMOUNTED"   # remount in reverse order (parents first)
+    else
+      say "Warning: could not unmount $m (in use?). Flipping anyway."
+    fi
+  fi
+done
+
+# Undo the temporary changes (safe to run more than once)
+cleanup() {
+  rm -f "$DROPIN"
+  efibootmgr --delete-bootnext >/dev/null 2>&1
+  for m in $UNMOUNTED; do
+    mountpoint -q "$m" || mount "$m" || say "Warning: could not re-mount $m. Run: sudo mount $m"
+  done
+}
+fail() { say "$*"; cleanup; exit 1; }
+
+mkdir -p "$DROPIN_DIR" || fail "Could not create $DROPIN_DIR. Nothing was changed."
+printf '[Sleep]\nHibernateMode=reboot\n' > "$DROPIN" || fail "Could not write $DROPIN. Nothing was changed."
+efibootmgr --bootnext "$WIN" >/dev/null || fail "Could not set BootNext=$WIN. Nothing was changed."
+sync
+say "Flipping: BootNext=$WIN, hibernating now."
+systemctl hibernate || fail "Hibernate request was refused (see: journalctl -t systemd-sleep). BootNext cancelled."
+
+# 'systemctl hibernate' returns as soon as the request is queued, BEFORE the
+# machine actually hibernates, so we must not clean up yet. This script gets
+# frozen during hibernation and finishes the remaining wait after resume.
+# If the hibernate failed instead, this still undoes everything.
+sleep "$SETTLE_SECONDS"
+cleanup
+say "Cleanup done (back in Linux, or the hibernate never happened)."

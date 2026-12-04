@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Manage the sharp Windows icon patch for Noctalia's icon font.
+#   noctalia-font apply    back up the original font and install the patched one
+#   noctalia-font restore  put the original font back
+#   noctalia-font hook     called by pacman after Noctalia is installed/upgraded
+#   noctalia-font status   show whether the patch is active
+set -euo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+FONT=/usr/share/noctalia/assets/fonts/noctalia-tabler.ttf
+LIBDIR=/usr/local/lib/flip-to-windows
+STATE=/var/lib/flip-to-windows
+ORIG=$STATE/noctalia-tabler.ttf.orig
+PATCHED_SUM=$STATE/noctalia-tabler.ttf.patched.sha256
+
+sum() { sha256sum "$1" | cut -d' ' -f1; }
+die() { echo "noctalia-font: $*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+[ -f "$FONT" ] || die "Noctalia font not found at $FONT"
+
+is_patched() { [ -f "$PATCHED_SUM" ] && [ "$(sum "$FONT")" = "$(cat "$PATCHED_SUM")" ]; }
+
+font_is_pristine() {
+  # With pacman we can verify the font matches the package; elsewhere trust it.
+  command -v pacman >/dev/null || return 0
+  local owner
+  owner=$(pacman -Qqo "$FONT" 2>/dev/null) || return 0
+  ! pacman -Qkk "$owner" 2>/dev/null | grep -q "$FONT"
+}
+
+apply() {
+  if is_patched; then echo "Sharp Windows icon already active."; return 0; fi
+  font_is_pristine || die "$FONT has been modified by something else.
+Restore the original first (e.g. 'sudo pacman -S noctalia'), then run this again."
+  mkdir -p "$STATE"
+  install -m 644 "$FONT" "$ORIG"
+  local tmp
+  tmp=$(mktemp --suffix=.ttf)
+  python3 "$LIBDIR/patch-noctalia-font.py" "$ORIG" "$tmp" || { rm -f "$tmp"; die "patching failed"; }
+  install -m 644 -o root -g root "$tmp" "$FONT"
+  rm -f "$tmp"
+  sum "$FONT" > "$PATCHED_SUM"
+  echo "Sharp Windows icon installed. Original backed up to $ORIG."
+}
+
+restore() {
+  if [ ! -f "$ORIG" ]; then echo "No backup found; nothing to restore."; return 0; fi
+  if is_patched; then
+    install -m 644 -o root -g root "$ORIG" "$FONT"
+    echo "Original Noctalia font restored."
+  else
+    echo "Installed font is not our patched version (probably updated by the package); left as is."
+  fi
+  rm -f "$ORIG" "$PATCHED_SUM"
+}
+
+case "${1:-}" in
+  apply)   apply ;;
+  restore) restore ;;
+  hook)    rm -f "$PATCHED_SUM"; apply ;;   # package just installed a fresh original
+  status)  if is_patched; then echo "active"; else echo "inactive"; fi ;;
+  *) echo "usage: $0 {apply|restore|hook|status}" >&2; exit 2 ;;
+esac
