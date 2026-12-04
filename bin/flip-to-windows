@@ -58,6 +58,25 @@ for m in $FAT_MOUNTS; do
   fi
 done
 
+# While making room for the hibernation image, the kernel swaps memory out to
+# the highest-priority swap. If that's zram (compressed swap *in RAM*), almost
+# nothing is freed and hibernation fails with "Cannot allocate memory".
+# So temporarily give the resume (disk) swap the top priority.
+SWAP_DEV=""; SWAP_PRIO=""
+res=$(cat /sys/power/resume 2>/dev/null || echo 0:0)
+if [ "$res" != "0:0" ]; then
+  dev=$(readlink -f "/dev/block/$res" 2>/dev/null || true)
+  prio=$(awk -v d="$dev" 'NR>1 && $1==d {print $5}' /proc/swaps)
+  if [ -n "$dev" ] && [ -n "$prio" ] && [ "$prio" -lt 32767 ]; then
+    if swapoff "$dev" && swapon -p 32767 "$dev"; then
+      SWAP_DEV=$dev; SWAP_PRIO=$prio
+    else
+      swapon "$dev" 2>/dev/null   # make sure it's back on in any case
+      say "Warning: could not raise the priority of $dev; hibernation may run out of memory."
+    fi
+  fi
+fi
+
 # Undo the temporary changes (safe to run more than once)
 cleanup() {
   rm -f "$DROPIN"
@@ -65,6 +84,17 @@ cleanup() {
   for m in $UNMOUNTED; do
     mountpoint -q "$m" || mount "$m" || say "Warning: could not re-mount $m. Run: sudo mount $m"
   done
+  if [ -n "$SWAP_DEV" ]; then
+    # Back to the old priority (zram first again). swapoff moves anything that
+    # was swapped to disk back into memory/zram; if that fails, leave it on.
+    if swapoff "$SWAP_DEV"; then
+      if [ "$SWAP_PRIO" -ge 0 ]; then swapon -p "$SWAP_PRIO" "$SWAP_DEV"; else swapon "$SWAP_DEV"; fi \
+        || say "Warning: could not re-enable swap $SWAP_DEV. Run: sudo swapon $SWAP_DEV"
+    else
+      say "Note: $SWAP_DEV stays at top swap priority until reboot (not enough free memory to reset it)."
+    fi
+    SWAP_DEV=""
+  fi
 }
 fail() { say "$*"; cleanup; exit 1; }
 
@@ -72,6 +102,7 @@ mkdir -p "$DROPIN_DIR" || fail "Could not create $DROPIN_DIR. Nothing was change
 printf '[Sleep]\nHibernateMode=reboot\n' > "$DROPIN" || fail "Could not write $DROPIN. Nothing was changed."
 efibootmgr --bootnext "$WIN" >/dev/null || fail "Could not set BootNext=$WIN. Nothing was changed."
 sync
+START=$(date +%s)
 say "Flipping: BootNext=$WIN, hibernating now."
 systemctl hibernate || fail "Hibernate request was refused (see: journalctl -t systemd-sleep). BootNext cancelled."
 
@@ -81,4 +112,9 @@ systemctl hibernate || fail "Hibernate request was refused (see: journalctl -t s
 # If the hibernate failed instead, this still undoes everything.
 sleep "$SETTLE_SECONDS"
 cleanup
-say "Cleanup done (back in Linux, or the hibernate never happened)."
+if journalctl -q -t systemd-sleep --since "@$START" 2>/dev/null | grep -q "Failed to put system to sleep"; then
+  say "Hibernate FAILED, stayed in Linux: $(journalctl -q -t systemd-sleep --since "@$START" -o cat | grep 'Failed to put' | tail -n1)"
+  say "Hint: close memory-hungry apps and try again (details: journalctl -k | grep -i hibernation)."
+  exit 1
+fi
+say "Cleanup done, back in Linux."

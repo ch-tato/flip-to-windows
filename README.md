@@ -18,9 +18,10 @@ It isn't instant (about 15–40 s each way: writing/reading the RAM image plus o
 1. refuses to run if the kernel was updated since boot (resume would fail);
 2. finds the `Windows Boot Manager` UEFI entry and sets **BootNext** to it (a one-time boot target, consumed by the firmware);
 3. unmounts Linux's FAT partitions (`/boot`, `/efi`, `/boot/efi`). Otherwise they stay marked "dirty" during hibernation and Windows offers a disk check on every boot;
-4. adds a *runtime* systemd drop-in (`/run/systemd/sleep.conf.d/`, `HibernateMode=reboot`) so this one hibernation **reboots** instead of powering off;
-5. calls `systemctl hibernate`;
-6. after Linux resumes, removes the drop-in, clears BootNext and re-mounts the partitions. If the hibernation fails instead, the same cleanup cancels everything.
+4. temporarily gives the resume (disk) swap the highest swap priority, so the kernel can free RAM for the hibernation image even when zram is in use;
+5. adds a *runtime* systemd drop-in (`/run/systemd/sleep.conf.d/`, `HibernateMode=reboot`) so this one hibernation **reboots** instead of powering off;
+6. calls `systemctl hibernate`;
+7. after Linux resumes, removes the drop-in, clears BootNext, re-mounts the partitions and restores the swap priorities. If the hibernation fails instead, the same cleanup cancels everything.
 
 Every step is logged: `journalctl -t flip-to-windows`.
 
@@ -141,7 +142,7 @@ This removes the script, the sudoers rule, the Hyprland shortcut (only the block
 |---|---|
 | "Kernel was updated since boot" | Reboot normally once, then flip. |
 | "Hibernate request was refused" | Usually not enough swap for the memory in use. Close heavy apps (browsers, VMs) and check `journalctl -t systemd-sleep`. |
-| "Flipping…" then "Cleanup done…" but the machine never slept | Hibernation failed after the request. Check `journalctl -b -t systemd-sleep`. |
+| "Hibernate FAILED, stayed in Linux: … Cannot allocate memory" | The snapshot didn't fit in free RAM. The script already moves the disk swap to the top priority during a flip, so memory gets swapped to disk instead of zram (zram is in RAM and frees almost nothing). If it still fails, close memory-hungry apps and retry. Details: `journalctl -k \| grep -i hibernation`. |
 | The shortcut does nothing | Run `sudo -k; sudo -n flip-to-windows --dry-run`. If it asks for a password, the sudoers rule isn't active (`/etc/sudoers.d/zz-flip-to-windows`). |
 | The machine powered off instead of rebooting | Your firmware ignored the reboot mode. Press the power button; BootNext is still set, so Windows starts. |
 | Linux resumed instead of Windows | The firmware ignored BootNext. Use the firmware boot menu (often F12 or Esc) to pick Windows, or report your machine model. |
