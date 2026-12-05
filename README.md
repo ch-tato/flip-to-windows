@@ -18,10 +18,10 @@ It isn't instant (about 15–40 s each way: writing/reading the RAM image plus o
 1. refuses to run if the kernel was updated since boot (resume would fail);
 2. finds the `Windows Boot Manager` UEFI entry and sets **BootNext** to it (a one-time boot target, consumed by the firmware);
 3. unmounts Linux's FAT partitions (`/boot`, `/efi`, `/boot/efi`). Otherwise they stay marked "dirty" during hibernation and Windows offers a disk check on every boot;
-4. temporarily gives the resume (disk) swap the highest swap priority, so the kernel can free RAM for the hibernation image even when zram is in use;
+4. temporarily gives the resume (disk) swap the highest swap priority and asks for the smallest possible image (`/sys/power/image_size` = 0), so the kernel swaps out to disk and frees enough RAM for the snapshot, even with zram and a GPU that copies its video memory into RAM during hibernation;
 5. adds a *runtime* systemd drop-in (`/run/systemd/sleep.conf.d/`, `HibernateMode=reboot`) so this one hibernation **reboots** instead of powering off;
 6. calls `systemctl hibernate`;
-7. after Linux resumes, removes the drop-in, clears BootNext, re-mounts the partitions and restores the swap priorities. If the hibernation fails instead, the same cleanup cancels everything.
+7. after Linux resumes, removes the drop-in, clears BootNext, re-mounts the partitions and restores the swap priorities and image size. If the hibernation fails instead, the same cleanup cancels everything.
 
 Every step is logged: `journalctl -t flip-to-windows`.
 

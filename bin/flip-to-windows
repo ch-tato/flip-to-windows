@@ -77,8 +77,21 @@ if [ "$res" != "0:0" ]; then
   fi
 fi
 
+# Ask the kernel for the smallest possible hibernation image (0 = "as small as
+# possible"): it then swaps out everything it can before taking the snapshot.
+# The default target (2/5 of RAM) leaves too little headroom when, during the
+# device freeze, the GPU driver copies video memory into RAM on top of it.
+IMAGE_SIZE_OLD=$(cat /sys/power/image_size 2>/dev/null || true)
+if [ -n "$IMAGE_SIZE_OLD" ]; then
+  echo 0 > /sys/power/image_size || IMAGE_SIZE_OLD=""
+fi
+
 # Undo the temporary changes (safe to run more than once)
 cleanup() {
+  if [ -n "$IMAGE_SIZE_OLD" ]; then
+    echo "$IMAGE_SIZE_OLD" > /sys/power/image_size 2>/dev/null
+    IMAGE_SIZE_OLD=""
+  fi
   rm -f "$DROPIN"
   efibootmgr --delete-bootnext >/dev/null 2>&1
   for m in $UNMOUNTED; do
