@@ -111,6 +111,19 @@ cleanup() {
 }
 fail() { say "$*"; cleanup; exit 1; }
 
+# Windows normally keeps the hardware clock in local time, but Linux reads it as
+# UTC, so the clock can be hours off after resuming. systemd-timesyncd may not
+# notice for a while; restarting it makes it ask a time server right away.
+# Does nothing if timesyncd isn't running (e.g. chrony is used instead).
+resync_clock() {
+  systemctl is-active --quiet systemd-timesyncd.service || return 0
+  if systemctl restart systemd-timesyncd.service; then
+    say "Restarted time sync to correct the clock (needs internet)."
+  else
+    say "Warning: could not restart time sync. If the clock is wrong, run: sudo systemctl restart systemd-timesyncd"
+  fi
+}
+
 mkdir -p "$DROPIN_DIR" || fail "Could not create $DROPIN_DIR. Nothing was changed."
 printf '[Sleep]\nHibernateMode=reboot\n' > "$DROPIN" || fail "Could not write $DROPIN. Nothing was changed."
 efibootmgr --bootnext "$WIN" >/dev/null || fail "Could not set BootNext=$WIN. Nothing was changed."
@@ -130,4 +143,5 @@ if journalctl -q -t systemd-sleep --since "@$START" 2>/dev/null | grep -q "Faile
   say "Hint: close memory-hungry apps and try again (details: journalctl -k | grep -i hibernation)."
   exit 1
 fi
+resync_clock
 say "Cleanup done, back in Linux."

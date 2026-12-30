@@ -21,7 +21,8 @@ It isn't instant (about 15–40 s each way: writing/reading the RAM image plus o
 4. temporarily gives the resume (disk) swap the highest swap priority and asks for the smallest possible image (`/sys/power/image_size` = 0), so the kernel swaps out to disk and frees enough RAM for the snapshot, even with zram and a GPU that copies its video memory into RAM during hibernation;
 5. adds a *runtime* systemd drop-in (`/run/systemd/sleep.conf.d/`, `HibernateMode=reboot`) so this one hibernation **reboots** instead of powering off;
 6. calls `systemctl hibernate`;
-7. after Linux resumes, removes the drop-in, clears BootNext, re-mounts the partitions and restores the swap priorities and image size. If the hibernation fails instead, the same cleanup cancels everything.
+7. after Linux resumes, removes the drop-in, clears BootNext, re-mounts the partitions and restores the swap priorities and image size. If the hibernation fails instead, the same cleanup cancels everything;
+8. restarts `systemd-timesyncd` (if it's running), because Windows may have changed the hardware clock (see [Troubleshooting](#troubleshooting)).
 
 Every step is logged: `journalctl -t flip-to-windows`.
 
@@ -149,6 +150,7 @@ This removes the script, the sudoers rule, the Hyprland shortcut (only the block
 | Windows boots when you wanted Linux | A Windows update moved Windows first in the boot order. Pick Linux in the firmware boot menu, then `sudo efibootmgr -o <linux>,<windows>,…`. |
 | A fresh Linux session instead of your old one | The wrong boot entry or kernel was picked, or the resume failed. Check `journalctl -b -1 -t systemd-sleep` and `journalctl -b -k \| grep -i hibernation`. |
 | Windows offers a disk check every time | A FAT partition stayed mounted. Look for "could not unmount" in the log, or for another FAT mount point the script doesn't know about. |
+| The clock is hours off after resuming | Windows keeps the hardware clock in local time, Linux in UTC. The script restarts `systemd-timesyncd` about a minute after resuming, which corrects the clock once you're online (with another time service, resync it yourself). To fix the cause, make Windows use UTC: in an administrator terminal, run `reg add "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /t REG_DWORD /d 1 /f`, then restart Windows. |
 | Wi-Fi dead after resume | Some Wi-Fi cards (e.g. Realtek RTL8822CE / `rtw88`) don't always survive sleep. Try `sudo modprobe -r <driver> && sudo modprobe <driver>`. If the log says "device inaccessible", hibernate and power on again, or reboot. |
 | No icon on the Flip button | The glyph name isn't in Noctalia's font. Use `brand-windows-filled`. |
 
